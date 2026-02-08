@@ -1,26 +1,22 @@
 package xyz.tomorrowlearncamp.bookking.domain.user.auth.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
 import xyz.tomorrowlearncamp.bookking.domain.user.auth.entity.RefreshToken;
 
-import java.util.List;
 import java.util.Optional;
 
-/**
- * 작성자 : 문성준
- * 일시 : 2025.04.03 - v1
- */
+@Repository
 public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long> {
-    Optional<RefreshToken> findByTokenAndDeletedAtIsNull(String token);
 
-    List<RefreshToken> findAllByUserIdAndDeletedAtIsNull(Long userId);
+    Optional<RefreshToken> findByToken(String token);
 
-    // 삭제 포함한 토큰 조회 (로그아웃 등)
-    @Query("SELECT r FROM RefreshToken r WHERE r.token = :token")
-    Optional<RefreshToken> findByTokenIncludingDeleted(@Param("token") String token);
+    // 사용자 식별자(key)로 Refresh Token 조회 (선택적)
+    Optional<RefreshToken> findByKey(String key);
 
-    @Query("SELECT r FROM RefreshToken r WHERE r.userId = :userId")
-    List<RefreshToken> findAllByUserIdIncludingDeleted(@Param("userId") Long userId);
+    // Refresh Token 삭제 (토큰 값으로 삭제)
+    void deleteByToken(String token);
+
+    // 사용자 식별자(key)로 Refresh Token 삭제 (선택적)
+    void deleteByKey(String key);
 }
