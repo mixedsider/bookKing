@@ -1,316 +1,252 @@
 package xyz.tomorrowlearncamp.bookking.domain.user.auth.service;
 
-import jakarta.servlet.http.HttpServletResponse;
-import lombok.extern.slf4j.Slf4j;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.userdetails.User;
+import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.ActiveProfiles;
-import xyz.tomorrowlearncamp.bookking.common.enums.ErrorMessage;
-import xyz.tomorrowlearncamp.bookking.common.exception.InvalidRequestException;
-import xyz.tomorrowlearncamp.bookking.common.exception.NotFoundException;
-import xyz.tomorrowlearncamp.bookking.common.util.JwtProvider;
-import xyz.tomorrowlearncamp.bookking.domain.user.auth.dto.SignupRequest;
+import org.springframework.transaction.annotation.Transactional;
+
+import xyz.tomorrowlearncamp.bookking.common.jwt.JwtProvider;
+import xyz.tomorrowlearncamp.bookking.domain.user.auth.dto.AccessTokenResponse;
+import xyz.tomorrowlearncamp.bookking.domain.user.auth.dto.LoginRequest;
+import xyz.tomorrowlearncamp.bookking.domain.user.auth.dto.LoginResponse;
 import xyz.tomorrowlearncamp.bookking.domain.user.auth.entity.RefreshToken;
 import xyz.tomorrowlearncamp.bookking.domain.user.auth.repository.RefreshTokenRepository;
-import xyz.tomorrowlearncamp.bookking.domain.user.dto.request.LoginRequest;
+import xyz.tomorrowlearncamp.bookking.domain.user.auth.repository.UserRepository;
 import xyz.tomorrowlearncamp.bookking.domain.user.entity.User;
-import xyz.tomorrowlearncamp.bookking.domain.user.enums.Gender;
-import xyz.tomorrowlearncamp.bookking.domain.user.enums.UserRole;
-import xyz.tomorrowlearncamp.bookking.domain.user.repository.UserRepository;
 
-import java.time.LocalDateTime;
-import java.util.List;
+import java.util.Date;
 import java.util.Optional;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.BDDMockito.*;
-import static org.springframework.test.util.ReflectionTestUtils.setField;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
-@ActiveProfiles("dev")
-@ExtendWith(MockitoExtension.class)
-@Slf4j
+@SpringBootTest
+@Transactional
 class AuthServiceTest {
 
-    @InjectMocks
+    @Autowired
     private AuthService authService;
 
-    @Mock
+    @MockBean
+    private AuthenticationManagerBuilder authenticationManagerBuilder;
+
+    @MockBean
     private JwtProvider jwtProvider;
 
-    @Mock
+    @MockBean
     private RefreshTokenRepository refreshTokenRepository;
 
-    @Mock
-    private UserRepository userRepository;
+    @MockBean
+    private UserRepository userRepository; // Mock UserRepository
 
-    @Mock
-    private PasswordEncoder passwordEncoder;
+    @Autowired
+    private PasswordEncoder passwordEncoder; // For creating mock User entity
 
-    @Mock
-    private HttpServletResponse response;
+    private static final String TEST_EMAIL = "test@example.com";
+    private static final String TEST_PASSWORD = "password123";
+    private static final String TEST_ENCODED_PASSWORD = "encoded_password";
+    private static final String TEST_ACCESS_TOKEN = "test_access_token";
+    private static final String TEST_REFRESH_TOKEN = "test_refresh_token";
+    private static final long REFRESH_TOKEN_VALIDITY_MS = 7 * 24 * 60 * 60 * 1000L; // 7 days in milliseconds
 
-    @Test
-    @DisplayName("로그인_실패-존재하지_않는_사용자")
-    void login_fail_userNotFound() {
-        // given
-        LoginRequest request = LoginRequest.of("notfound@email.com", "1234");
-        given(userRepository.findByEmailAndDeletedAtIsNull(request.getEmail())).willReturn(Optional.empty());
+    @BeforeEach
+    void setUp() {
+        // Mock User entity
+        User mockUser = User.builder()
+                .email(TEST_EMAIL)
+                .password(TEST_ENCODED_PASSWORD) // Store encoded password
+                .build();
 
-        // when
-        Throwable throwable = catchThrowable(() -> authService.signin(request));
+        // Mock UserRepository behavior
+        when(userRepository.findByEmail(TEST_EMAIL)).thenReturn(Optional.of(mockUser));
 
-        // when && then
-        NotFoundException assertThrows = assertThrows(NotFoundException.class,
-                () -> authService.signin(request));
+        // Mock AuthenticationManagerBuilder behavior for login
+        Authentication authentication = createMockAuthentication(TEST_EMAIL);
+        when(authenticationManagerBuilder.getObject().authenticate(any(UsernamePasswordAuthenticationToken.class)))
+                .thenReturn(authentication);
 
-        assertInstanceOf(NotFoundException.class, assertThrows);
-        assertEquals(ErrorMessage.USER_NOT_FOUND, assertThrows.getErrorMessage());
+        // Mock JwtProvider behavior for token creation
+        when(jwtProvider.createAccessToken(any(Authentication.class)))
+                .thenReturn(TEST_ACCESS_TOKEN);
+        when(jwtProvider.createRefreshToken(any(Authentication.class)))
+                .thenReturn(TEST_REFRESH_TOKEN);
+
+        // Mock JwtProvider behavior for token validation and username extraction
+        when(jwtProvider.validateToken(TEST_REFRESH_TOKEN)).thenReturn(true);
+        when(jwtProvider.getUsername(TEST_REFRESH_TOKEN)).thenReturn(TEST_EMAIL);
+        when(jwtProvider.getExpirationDate(TEST_REFRESH_TOKEN)).thenReturn(new Date(System.currentTimeMillis() + REFRESH_TOKEN_VALIDITY_MS));
+
+        // Mock RefreshTokenRepository behavior
+        RefreshToken mockRefreshToken = RefreshToken.builder().key(TEST_EMAIL).token(TEST_REFRESH_TOKEN).build();
+        when(refreshTokenRepository.findByToken(TEST_REFRESH_TOKEN)).thenReturn(Optional.of(mockRefreshToken));
+        when(refreshTokenRepository.findByKey(TEST_EMAIL)).thenReturn(Optional.of(mockRefreshToken));
+        doNothing().when(refreshTokenRepository).save(any(RefreshToken.class));
+        doNothing().when(refreshTokenRepository).deleteByToken(anyString());
+        doNothing().when(refreshTokenRepository).deleteByKey(anyString());
+    }
+
+    // Helper method to create a mock Authentication object
+    private Authentication createMockAuthentication(String email) {
+        UserDetails userDetails = new User(email, TEST_ENCODED_PASSWORD, List.of(() -> "ROLE_USER")); // Example role
+        return new UsernamePasswordAuthenticationToken(userDetails, TEST_PASSWORD, userDetails.getAuthorities());
     }
 
     @Test
-    @DisplayName("로그인_실패-비밀번_불일치")
-    void login_fail_wrongPassword() {
-        // given
-        String email = "test@email.com";
-        String inputPassword = "wrongPassword";
-        String encodedPassword = "encodedPassword";
-        SignupRequest temp = SignupRequest.of(email, inputPassword, "홍길동", "서울", Gender.valueOf("MALE"), 20, "길동이");
+    @DisplayName("로그인 성공 및 토큰 발급 테스트")
+    void testSuccessfulLoginAndTokenIssuance() {
+        LoginRequest request = new LoginRequest(TEST_EMAIL, TEST_PASSWORD);
 
-        User user = User.of(temp, encodedPassword, UserRole.ROLE_USER);
-        given(userRepository.findByEmailAndDeletedAtIsNull(email)).willReturn(Optional.of(user));
-        given(passwordEncoder.matches(inputPassword, encodedPassword)).willReturn(false);
+        LoginResponse response = authService.login(request);
 
-        LoginRequest request = LoginRequest.of(email, inputPassword);
+        assertNotNull(response);
+        assertEquals("Bearer", response.getGrantType());
+        assertEquals(TEST_ACCESS_TOKEN, response.getAccessToken());
+        assertEquals(TEST_REFRESH_TOKEN, response.getRefreshToken());
+        assertEquals(TEST_EMAIL, response.getEmail());
 
-        // when && then
-        InvalidRequestException assertThrows = assertThrows(InvalidRequestException.class,
-                () -> authService.signin(request));
-
-        assertInstanceOf(InvalidRequestException.class, assertThrows);
-        assertEquals(ErrorMessage.WRONG_PASSWORD, assertThrows.getErrorMessage());
-    }
-
-    @Test
-    @DisplayName("로그인_성공")
-    void login_success() {
-        //given
-        String email = "test@email.com";
-        String password = "1234";
-        String encodedPassword = "encodedPassword";
-        String accessToken = "Bearer access-token";
-        String refreshToken = "Bearer refresh-token";
-        Long userId = 1L;
-        SignupRequest temp = SignupRequest.of(email, password, "홍길동", "서울", Gender.valueOf("MALE"), 20, "길동이");
-
-        User user = User.of(temp, encodedPassword, UserRole.ROLE_USER);
-        setField(user, "id", userId);
-
-        given(userRepository.findByEmailAndDeletedAtIsNull(email)).willReturn(Optional.of(user));
-        given(passwordEncoder.matches(password, encodedPassword)).willReturn(true);
-        given(jwtProvider.createAccessToken(userId, email, user.getRole())).willReturn(accessToken);
-        given(jwtProvider.createRefreshToken(userId, email, user.getRole())).willReturn(refreshToken);
-        given(refreshTokenRepository.findAllByUserIdAndDeletedAtIsNull(userId)).willReturn(List.of());
-
-        LoginRequest request = LoginRequest.of(email, password);
-
-        //when
-        var result = authService.signin(request);
-
-        //then
-        assertThat(result.getAccessToken()).isEqualTo(accessToken);
-        assertThat(result.getRefreshToken()).isEqualTo(refreshToken);
-
-        verify(userRepository).findByEmailAndDeletedAtIsNull(email);
-        verify(passwordEncoder).matches(password, encodedPassword);
-        verify(jwtProvider).createAccessToken(userId, email, user.getRole());
-        verify(jwtProvider).createRefreshToken(userId, email, user.getRole());
-        verify(refreshTokenRepository).findAllByUserIdAndDeletedAtIsNull(userId);
+        // Verify that the necessary methods were called
+        verify(authenticationManagerBuilder.getObject()).authenticate(any(UsernamePasswordAuthenticationToken.class));
+        verify(jwtProvider).createRefreshToken(any(Authentication.class));
+        verify(jwtProvider).createAccessToken(any(Authentication.class));
         verify(refreshTokenRepository).save(any(RefreshToken.class));
     }
 
-
     @Test
-    @DisplayName("리프레시_실패-DB_해당_토큰_없음")
-    void refresh_fail_tokenNotFound() {
-        // given
-        String refreshToken = "not_in_db_token";
-        given(refreshTokenRepository.findByTokenAndDeletedAtIsNull(refreshToken)).willReturn(Optional.empty());
+    @DisplayName("로그인 실패 - 잘못된 비밀번호")
+    void testLoginWithInvalidPassword() {
+        LoginRequest request = new LoginRequest(TEST_EMAIL, "wrong_password");
 
-        // when && then
-        InvalidRequestException assertThrows = assertThrows(InvalidRequestException.class,
-                () -> authService.refreshAccessToken(refreshToken));
+        // Mock authenticationManagerBuilder to throw an exception for invalid credentials
+        when(authenticationManagerBuilder.getObject().authenticate(any(UsernamePasswordAuthenticationToken.class)))
+                .thenThrow(new org.springframework.security.core.AuthenticationException("Invalid credentials") {});
 
-        assertInstanceOf(InvalidRequestException.class, assertThrows);
-        assertEquals(ErrorMessage.INVALID_REFRESH_TOKEN, assertThrows.getErrorMessage());
+        // Assert that an exception is thrown
+        assertThrows(org.springframework.security.core.AuthenticationException.class, () -> {
+            authService.login(request);
+        });
+
+        // Verify that token creation and repository save were NOT called
+        verify(jwtProvider, never()).createRefreshToken(any(Authentication.class));
+        verify(jwtProvider, never()).createAccessToken(any(Authentication.class));
+        verify(refreshTokenRepository, never()).save(any(RefreshToken.class));
     }
 
     @Test
-    @DisplayName("리프레시_실패-만료된_토큰")
-    void refresh_fail_expiredToken() {
-        // given
-        String refreshToken = "expired_token";
+    @DisplayName("Access Token 재발급 성공 테스트")
+    void testAccessTokenRefreshSuccess() {
+        // Mock JwtProvider to return a new Access Token for refresh
+        String newAccessToken = "new_test_access_token";
+        Authentication authentication = createMockAuthentication(TEST_EMAIL);
+        when(jwtProvider.createAccessToken(any(Authentication.class))).thenReturn(newAccessToken);
 
-        RefreshToken token = RefreshToken.builder()
-                .userId(1L)
-                .token(refreshToken)
-                .expiredAt(LocalDateTime.now().minusMinutes(1))
-                .build();
+        // Mock JwtProvider's getUsername to return the correct email for the given refresh token
+        when(jwtProvider.getUsername(TEST_REFRESH_TOKEN)).thenReturn(TEST_EMAIL);
+        // Mock JwtProvider's validateToken to return true for the refresh token
+        when(jwtProvider.validateToken(TEST_REFRESH_TOKEN)).thenReturn(true);
+        // Mock RefreshTokenRepository to find the token
+        RefreshToken mockRefreshToken = RefreshToken.builder().key(TEST_EMAIL).token(TEST_REFRESH_TOKEN).build();
+        when(refreshTokenRepository.findByToken(TEST_REFRESH_TOKEN)).thenReturn(Optional.of(mockRefreshToken));
 
-        given(refreshTokenRepository.findByTokenAndDeletedAtIsNull(refreshToken)).willReturn(Optional.of(token));
+        AccessTokenResponse response = authService.reissueAccessToken(TEST_REFRESH_TOKEN);
 
-        // when && then
-        InvalidRequestException assertThrows = assertThrows(InvalidRequestException.class,
-                () -> authService.refreshAccessToken(refreshToken));
+        assertNotNull(response);
+        assertEquals("Bearer", response.getGrantType());
+        assertEquals(newAccessToken, response.getAccessToken());
 
-        assertInstanceOf(InvalidRequestException.class, assertThrows);
-        assertEquals(ErrorMessage.EXPIRED_REFRESH_TOKEN, assertThrows.getErrorMessage());
+        // Verify that the necessary methods were called
+        verify(jwtProvider).validateToken(TEST_REFRESH_TOKEN);
+        verify(jwtProvider).getUsername(TEST_REFRESH_TOKEN);
+        verify(refreshTokenRepository).findByToken(TEST_REFRESH_TOKEN);
+        verify(jwtProvider).createAccessToken(any(Authentication.class)); // Ensure new access token is created
     }
 
     @Test
-    @DisplayName("리프레시_실패-유저_없음")
-    void refresh_fail_userNotFound() {
-        // given
-        String refreshToken = "valid_token";
+    @DisplayName("Access Token 재발급 실패 - 만료된 Refresh Token")
+    void testAccessTokenRefreshWithExpiredToken() {
+        // Mock JwtProvider to return false for validateToken
+        when(jwtProvider.validateToken(TEST_REFRESH_TOKEN)).thenReturn(false);
 
-        RefreshToken token = RefreshToken.builder()
-                .userId(999L)
-                .token(refreshToken)
-                .expiredAt(LocalDateTime.now().plusMinutes(10))
-                .build();
+        // Assert that an IllegalArgumentException is thrown
+        assertThrows(IllegalArgumentException.class, () -> {
+            authService.reissueAccessToken(TEST_REFRESH_TOKEN);
+        }, "Invalid or expired refresh token");
 
-        setField(token, "id", 1L);
-        given(refreshTokenRepository.findByTokenAndDeletedAtIsNull(refreshToken)).willReturn(Optional.of(token));
-        given(userRepository.findByIdAndDeletedAtIsNull(999L)).willReturn(Optional.empty());
-
-        // when && then
-        NotFoundException assertThrows = assertThrows(NotFoundException.class,
-                () -> authService.refreshAccessToken(refreshToken));
-
-        assertInstanceOf(NotFoundException.class, assertThrows);
-        assertEquals(ErrorMessage.USER_NOT_FOUND, assertThrows.getErrorMessage());
+        // Verify that repository and token creation methods were not called
+        verify(refreshTokenRepository, never()).findByToken(anyString());
+        verify(jwtProvider, never()).createAccessToken(any(Authentication.class));
     }
 
     @Test
-    @DisplayName("리프레시_성공-accessToken_재발급")
-    void refresh_success() {
-        //given
-        String refreshToken = "valid_refresh_token";
-        Long userId = 1L;
-        String email = "test@email.com";
-        UserRole role = UserRole.ROLE_USER;
-        String newAccessToken = "Bearer new-access-token";
+    @DisplayName("Access Token 재발급 실패 - 존재하지 않는 Refresh Token")
+    void testAccessTokenRefreshWithNonExistentToken() {
+        String nonExistentToken = "non_existent_token";
+        when(jwtProvider.validateToken(nonExistentToken)).thenReturn(true);
+        when(jwtProvider.getUsername(nonExistentToken)).thenReturn(TEST_EMAIL);
+        // Mock RefreshTokenRepository to return an empty Optional
+        when(refreshTokenRepository.findByToken(nonExistentToken)).thenReturn(Optional.empty());
 
-        RefreshToken token = RefreshToken.builder()
-                .userId(userId)
-                .token(refreshToken)
-                .expiredAt(LocalDateTime.now().plusMinutes(30))
-                .build();
-        setField(token, "id", 1L);
+        assertThrows(IllegalArgumentException.class, () -> {
+            authService.reissueAccessToken(nonExistentToken);
+        }, "Refresh token information does not match or token not found.");
 
-        SignupRequest temp = SignupRequest.of(email, "password", "홍길동", "서울", Gender.valueOf("MALE"), 20, "길동이");
-
-        User user = User.of(temp, "password", UserRole.ROLE_USER);
-        setField(user, "id", userId);
-
-        given(refreshTokenRepository.findByTokenAndDeletedAtIsNull(refreshToken)).willReturn(Optional.of(token));
-        given(userRepository.findByIdAndDeletedAtIsNull(userId)).willReturn(Optional.of(user));
-        given(jwtProvider.createAccessToken(userId, email, role)).willReturn(newAccessToken);
-
-        //when
-        var result = authService.refreshAccessToken(refreshToken);
-
-        //then
-        assertThat(result).isNotNull();
-        assertThat(result.getAccessToken()).isEqualTo(newAccessToken);
-
-        verify(refreshTokenRepository).findByTokenAndDeletedAtIsNull(refreshToken);
-        verify(userRepository).findByIdAndDeletedAtIsNull(userId);
-        verify(jwtProvider).createAccessToken(userId, email, role);
-    }
-
-
-    @Test
-    @DisplayName("회원가입_실패-이미_존재하는_이메일")
-    void signup_fail_duplicateEmail() {
-        // given
-        String email = "test@email.com";
-        SignupRequest request = SignupRequest.builder()
-                .email(email)
-                .password("1234")
-                .name("홍길동")
-                .address("서울")
-                .gender(Gender.valueOf("MALE"))
-                .age(25)
-                .nickname("길동이")
-                .build();
-
-        given(userRepository.existsByEmailAndDeletedAtIsNull(email)).willReturn(true);
-
-        // when && then
-        InvalidRequestException assertThrows = assertThrows(InvalidRequestException.class,
-                () -> authService.signup(request));
-
-        assertInstanceOf(InvalidRequestException.class, assertThrows);
-        assertEquals(ErrorMessage.EMAIL_DUPLICATED, assertThrows.getErrorMessage());
+        verify(refreshTokenRepository).findByToken(nonExistentToken);
+        verify(jwtProvider, never()).createAccessToken(any(Authentication.class));
     }
 
     @Test
-    @DisplayName("회원가입_성공")
-    void signup_success() {
-        // given
-        String email = "test@email.com";
-        String password = "1234";
-        String encodedPassword = "encodedPassword";
+    @DisplayName("Access Token 재발급 실패 - Refresh Token과 사용자 불일치")
+    void testAccessTokenRefreshWithMismatchedUser() {
+        String otherEmail = "other@example.com";
+        when(jwtProvider.validateToken(TEST_REFRESH_TOKEN)).thenReturn(true);
+        when(jwtProvider.getUsername(TEST_REFRESH_TOKEN)).thenReturn(otherEmail); // Mismatched email
 
-        SignupRequest request = SignupRequest.builder()
-                .email(email)
-                .password(password)
-                .name("홍길동")
-                .address("서울")
-                .gender(Gender.MALE)
-                .age(25)
-                .nickname("길동이")
-                .build();
+        // Mock RefreshTokenRepository to return a token associated with the other email
+        RefreshToken mockRefreshToken = RefreshToken.builder().key(otherEmail).token(TEST_REFRESH_TOKEN).build();
+        when(refreshTokenRepository.findByToken(TEST_REFRESH_TOKEN)).thenReturn(Optional.of(mockRefreshToken));
 
-        User user = User.of(request, encodedPassword, UserRole.ROLE_USER);
-        setField(user, "id", 1L);
+        assertThrows(IllegalArgumentException.class, () -> {
+            authService.reissueAccessToken(TEST_REFRESH_TOKEN);
+        }, "Refresh token information does not match or token not found.");
 
-        given(userRepository.existsByEmailAndDeletedAtIsNull(email)).willReturn(false);
-        given(passwordEncoder.encode(password)).willReturn(encodedPassword);
-        given(userRepository.save(any(User.class))).willReturn(user);
-
-        // when
-        var result = authService.signup(request);
-
-        // then
-        assertThat(result).isNotNull();
-        assertThat(result.getEmail()).isEqualTo(email);
-        assertThat(result.getUserId()).isEqualTo(1L);
-
-        verify(userRepository).existsByEmailAndDeletedAtIsNull(email);
-        verify(passwordEncoder).encode(password);
-        verify(userRepository).save(any(User.class));
+        verify(refreshTokenRepository).findByToken(TEST_REFRESH_TOKEN);
+        verify(jwtProvider, never()).createAccessToken(any(Authentication.class));
     }
 
     @Test
-    @DisplayName("이메일_중복_확인_성공")
-    void validateEmail_success() {
-        // given
-        String email = "newuser@email.com";
-        given(userRepository.existsByEmailAndDeletedAtIsNull(email)).willReturn(false);
+    @DisplayName("로그아웃 성공 테스트")
+    void testLogoutSuccess() {
+        // Mock JwtProvider to validate the token
+        when(jwtProvider.validateToken(TEST_REFRESH_TOKEN)).thenReturn(true);
+        doNothing().when(refreshTokenRepository).deleteByToken(TEST_REFRESH_TOKEN);
 
-        // when
-        Throwable throwable = catchThrowable(() -> authService.validateEmail(email));
+        authService.logout(TEST_REFRESH_TOKEN);
 
-        // then
-        assertThat(throwable).doesNotThrowAnyException();
-        verify(userRepository).existsByEmailAndDeletedAtIsNull(email);
+        // Verify that deleteByToken was called
+        verify(refreshTokenRepository).deleteByToken(TEST_REFRESH_TOKEN);
+    }
+
+    @Test
+    @DisplayName("로그아웃 실패 - 유효하지 않은 Refresh Token")
+    void testLogoutWithInvalidToken() {
+        // Mock JwtProvider to return false for validateToken
+        when(jwtProvider.validateToken(TEST_REFRESH_TOKEN)).thenReturn(false);
+
+        // Call logout and verify that deleteByToken was NOT called
+        authService.logout(TEST_REFRESH_TOKEN);
+        verify(refreshTokenRepository, never()).deleteByToken(anyString());
+    }
+
+    // Helper method to create a mock UserDetails object for testing
+    private UserDetails createMockUserDetails(String email) {
+        return new User(email, TEST_ENCODED_PASSWORD, List.of(() -> "ROLE_USER"));
     }
 }
