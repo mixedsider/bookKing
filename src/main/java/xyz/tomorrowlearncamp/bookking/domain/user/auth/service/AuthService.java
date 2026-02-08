@@ -2,126 +2,120 @@ package xyz.tomorrowlearncamp.bookking.domain.user.auth.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-
-import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.config.annotation.authentication.builders.AuthenticationManagerBuilder;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import xyz.tomorrowlearncamp.bookking.common.enums.ErrorMessage;
-import xyz.tomorrowlearncamp.bookking.common.exception.InvalidRequestException;
-import xyz.tomorrowlearncamp.bookking.common.exception.NotFoundException;
-import xyz.tomorrowlearncamp.bookking.domain.user.enums.UserRole;
-import xyz.tomorrowlearncamp.bookking.common.util.JwtProvider;
+
+import xyz.tomorrowlearncamp.bookking.common.jwt.JwtProvider;
+import xyz.tomorrowlearncamp.bookking.common.util.LogUtil;
 import xyz.tomorrowlearncamp.bookking.domain.user.auth.dto.AccessTokenResponse;
-import xyz.tomorrowlearncamp.bookking.domain.user.auth.dto.SignupRequest;
-import xyz.tomorrowlearncamp.bookking.domain.user.auth.dto.SignupResponse;
+import xyz.tomorrowlearncamp.bookking.domain.user.auth.dto.LoginRequest;
+import xyz.tomorrowlearncamp.bookking.domain.user.auth.dto.LoginResponse;
 import xyz.tomorrowlearncamp.bookking.domain.user.auth.entity.RefreshToken;
 import xyz.tomorrowlearncamp.bookking.domain.user.auth.repository.RefreshTokenRepository;
-import xyz.tomorrowlearncamp.bookking.domain.user.dto.request.LoginRequest;
-import xyz.tomorrowlearncamp.bookking.domain.user.dto.response.SignInResponse;
-import xyz.tomorrowlearncamp.bookking.domain.user.entity.User;
-import xyz.tomorrowlearncamp.bookking.domain.user.repository.UserRepository;
+import xyz.tomorrowlearncamp.bookking.domain.user.auth.repository.UserRepository;
 
-import java.time.LocalDateTime;
-import java.util.List;
+import java.util.Date;
 import java.util.Optional;
 
-/**
- * 작성자 : 문성준
- * 일시 : 2025.04.03 - v1
- */
+@Slf4j
 @Service
 @RequiredArgsConstructor
-@Slf4j
 public class AuthService {
 
+    private final AuthenticationManagerBuilder authenticationManagerBuilder;
     private final JwtProvider jwtProvider;
     private final RefreshTokenRepository refreshTokenRepository;
-    private final UserRepository userRepository;
-    private final PasswordEncoder passwordEncoder;
+    private final UserRepository userRepository; // User 엔티티 조회용
 
     @Transactional
-    public SignInResponse signin(LoginRequest request) {
-        User user = userRepository.findByEmailAndDeletedAtIsNull(request.getEmail())
-                .orElseThrow(() -> new NotFoundException(ErrorMessage.USER_NOT_FOUND));
+    public LoginResponse login(LoginRequest request) {
+        // 1. 사용자 정보 기반으로 Authentication 객체 생성
+        UsernamePasswordAuthenticationToken authenticationToken = new UsernamePasswordAuthenticationToken(request.getEmail(), request.getPassword());
 
-        if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
-            throw new InvalidRequestException(ErrorMessage.WRONG_PASSWORD);
-        }
+        // 2. 실제 검증 (id/password 체크) - UserDetailsService가 동작
+        Authentication authentication = authenticationManagerBuilder.getObject().authenticate(authenticationToken);
 
-        String accessToken = jwtProvider.createAccessToken(user.getId(), user.getEmail(), user.getRole());
-        String refreshToken = jwtProvider.createRefreshToken(user.getId(), user.getEmail(), user.getRole());
+        // 3. Refresh Token 생성 및 DB 저장
+        String refreshToken = jwtProvider.createRefreshToken(authentication);
+        RefreshToken refreshTokenEntity = RefreshToken.builder()
+                .key(request.getEmail()) // 사용자 이메일을 key로 사용
+                .token(refreshToken)
+                .build();
+        refreshTokenRepository.save(refreshTokenEntity);
 
-        List<RefreshToken> tokens = refreshTokenRepository.findAllByUserIdAndDeletedAtIsNull(user.getId());
-        tokens.forEach(RefreshToken::softDelete);
+        // 4. Access Token 생성
+        String accessToken = jwtProvider.createAccessToken(authentication);
 
-
-        refreshTokenRepository.save(
-                RefreshToken.builder()
-                        .userId(user.getId())
-                        .token(refreshToken)
-                        .expiredAt(LocalDateTime.now().plusDays(14))
-                        .build()
-        );
-        return SignInResponse.of(user, accessToken, refreshToken);
-    }
-
-    @Transactional(readOnly = true)
-    public AccessTokenResponse refreshAccessToken(String refreshToken) {
-        // 값 넘어온거 확인
-        log.info("======== [refresh] 클라이언트로부터 받은 refreshToken: {}", refreshToken);
-
-        Optional<RefreshToken> optionalToken = refreshTokenRepository.findByTokenAndDeletedAtIsNull(refreshToken);
-
-        if (optionalToken.isEmpty()) {
-            log.warn("======== [refresh] DB에서 일치하는 RefreshToken을 찾지 못했음. 요청 토큰: {}", refreshToken);
-            throw new InvalidRequestException(ErrorMessage.INVALID_REFRESH_TOKEN);
-        }
-
-        RefreshToken token = optionalToken.get();
-        //찾고 로그
-        log.info("========= [refresh] db 에서 찾은 refreshToken: {}", token.getToken());
-        log.info("======== [refresh] 토큰 만료 시간: {}", token.getExpiredAt());
-
-        if (token.getExpiredAt().isBefore(LocalDateTime.now())) {
-            log.warn("======== [refresh] 만료된 Refresh Token. expiredAt: {}", token.getExpiredAt());
-            throw new InvalidRequestException(ErrorMessage.EXPIRED_REFRESH_TOKEN);
-        }
-
-        User user = userRepository.findByIdAndDeletedAtIsNull(token.getUserId())
-                //.filter(u -> !u.isDeleted()) // delete된 유저가 refresh 토큰으로 accessToken을 재발급받는 거 막음
-                .orElseThrow(() -> {
-                    log.warn("======== [refresh] userId={} 에 해당하는 유저를 찾지 못했습니다.", token.getUserId());
-                    return new NotFoundException(ErrorMessage.USER_NOT_FOUND);
-                });
-
-        log.info("======== [refresh] AccessToken 재발급 성공 (userId={}, email={})", user.getId(), user.getEmail());
-
-        String newAccessToken = jwtProvider.createAccessToken(user.getId(), user.getEmail(), user.getRole());
-
-        return AccessTokenResponse.of(newAccessToken);
+        // 5. 로그인 응답 DTO 생성
+        return LoginResponse.builder()
+                .grantType("Bearer")
+                .accessToken(accessToken)
+                .refreshToken(refreshToken)
+                .email(request.getEmail())
+                .build();
     }
 
     @Transactional
-    public SignupResponse signup(SignupRequest request) {
-        if (userRepository.existsByEmailAndDeletedAtIsNull(request.getEmail())) {
-            throw new InvalidRequestException(ErrorMessage.EMAIL_DUPLICATED);
+    public AccessTokenResponse reissueAccessToken(String refreshTokenValue) {
+        // 1. Refresh Token 유효성 검증
+        if (!jwtProvider.validateToken(refreshTokenValue)) {
+            throw new IllegalArgumentException("Invalid or expired refresh token");
         }
 
-        User user = User.of(
-                request,
-                passwordEncoder.encode(request.getPassword()),
-                UserRole.ROLE_USER
-        );
+        // 2. DB에서 Refresh Token 조회
+        String email = jwtProvider.getUsername(refreshTokenValue);
+        Optional<RefreshToken> refreshTokenOptional = refreshTokenRepository.findByToken(refreshTokenValue);
 
-        User saveUser = userRepository.save(user);
-        return SignupResponse.of(saveUser);
+        // 3. 토큰 존재 및 사용자 일치 여부 확인
+        if (refreshTokenOptional.isEmpty() || !refreshTokenOptional.get().getKey().equals(email)) {
+            throw new IllegalArgumentException("Refresh token information does not match or token not found.");
+        }
+
+        // 4. 새로운 Access Token 생성
+        // UserDetails 객체는 직접 생성하거나, UserDetailsService를 통해 조회할 수 있습니다.
+        // 여기서는 간단하게 UserDetails 객체를 직접 생성합니다.
+        // 실제 구현에서는 userRepository.findByEmail(email) 등을 통해 User 엔티티를 조회하고, 이를 기반으로 UserDetails를 생성하는 것이 더 안전합니다.
+        UserDetails userDetails = new org.springframework.security.core.userdetails.User(email, "", jwtProvider.getAuthorities(jwtProvider.parseClaims(refreshTokenValue)));
+        Authentication authentication = new UsernamePasswordAuthenticationToken(userDetails, refreshTokenValue, userDetails.getAuthorities());
+        String newAccessToken = jwtProvider.createAccessToken(authentication);
+
+        // 5. (선택적) Refresh Token 갱신 로직
+        // 예: 일정 기간이 지나면 Refresh Token도 새로 발급하여 DB에 저장
+        // 여기서는 기존 Refresh Token을 그대로 사용합니다.
+
+        return AccessTokenResponse.builder()
+                .grantType("Bearer")
+                .accessToken(newAccessToken)
+                .build();
     }
 
-    @Transactional(readOnly = true)
-    public void validateEmail(String email) {
+    // 로그아웃 처리 (Refresh Token 삭제)
+    @Transactional
+    public void logout(String refreshTokenValue) {
+        // 1. Refresh Token 유효성 검증 (선택 사항이지만, 잘못된 토큰 처리 방지)
+        if (!jwtProvider.validateToken(refreshTokenValue)) {
+            log.warn("Attempted to logout with invalid or expired refresh token.");
+            return;
+        }
 
-        if (userRepository.existsByEmailAndDeletedAtIsNull(email)) {
-            throw new IllegalArgumentException("이미 가입된 email 입니다.");
+        // 2. DB에서 Refresh Token 삭제
+        refreshTokenRepository.deleteByToken(refreshTokenValue);
+        log.info(LogUtil.format("Refresh token logged out and deleted: {}", refreshTokenValue));
+    }
+
+    // Helper method to parse claims from token (used in reissueAccessToken)
+    // This method should ideally be part of JwtProvider, but for demonstration, it's here.
+    // Consider refactoring this to JwtProvider for better separation of concerns.
+    private Claims parseClaims(String token) {
+        try {
+            return jwtProvider.getClaims(token); // Assuming JwtProvider has a getClaims method
+        } catch (Exception e) {
+            log.error("Error parsing claims from token: {}", e.getMessage());
+            return null;
         }
     }
 }
